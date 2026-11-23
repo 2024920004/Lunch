@@ -166,6 +166,9 @@
   /* 未付款时「已完成」不可点 */
   .hitem .hdone:disabled{cursor:not-allowed;opacity:.45;}
   .hitem .hdone:disabled:hover{border-color:var(--line);color:var(--text);}
+  /* 电话单：手动移到「待处理」 */
+  .hitem .hopen{color:#fff;background:var(--accent);border:1px solid var(--accent);}
+  .hitem .hopen:hover{background:#f25c22;border-color:#f25c22;color:#fff;}
   .hitem.newest{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);}
   /* 卡片本身不再可点（完成/退回改由按钮触发） */
   .history-body .hitem{transition:.15s;}
@@ -664,7 +667,7 @@
     background:#fff;cursor:pointer;user-select:none;transition:.15s;
   }
   .om-line:hover{border-color:var(--accent);background:var(--accent-soft);}
-  .om-line .om-info{flex:1;min-width:0;line-height:1.6;overflow-wrap:anywhere;word-break:break-word;}
+  .om-line .om-info{flex:1;min-width:0;line-height:1.6;overflow-wrap:anywhere;word-break:break-word;font-weight:800;}
   .om-line .om-price{flex-shrink:0;font-weight:800;color:var(--accent);}
   .om-line .hopt,.om-line .hsauce{color:#e5484d;font-weight:800;}
   .om-line .hcmt{color:#1d6fd0;font-weight:800;}
@@ -1191,7 +1194,7 @@ const I18N = {
     emptyDone:'还没有已完成的订单', emptyDoneSub:'在「待处理」里点一下订单就算完成',
     editBtn:'修改', itemUnit:'件',
     close:'关闭', clickDishTip:'点击菜品画线 = 已给客人', servedCount:'已给 {0}/{1}',
-    paid:'✓ 已付款', markPaid:'标记已付款', doneBtn:'已完成', undoDone:'退回待处理', inlineNote:'〔备注:{0}〕',
+    paid:'✓ 已付款', markPaid:'标记已付款', doneBtn:'已完成', undoDone:'退回待处理', toOpen:'移到待处理', inlineNote:'〔备注:{0}〕',
     myOrder:'我的订单', phOrderNo:'订单号码',
     phOrderNote:'整单备注（选填），如：7号桌 / 不要香菜',
     cancelEdit:'取消修改', total:'合计', submit:'提交订单', submitPaid:'已付款下单',
@@ -1228,7 +1231,6 @@ const I18N = {
     cancel:'取消', addToOrder:'加入订单', toastDefault:'下单成功',
     optPriceSelected:'{0} · 已选 {1} 项', sauceLockedTip:'（已选需求，仅可选加价蘸料）',
     perServing:'/份', cssDone:'已完成', cssSauceOrder:'点单时的显示顺序（保存后生效）',
-    addedToOrder:'已加入订单',
     tPleaseCatName:'请输入分类名称', tCatExists:'该分类已存在', tCatAdded:'已添加分类',
     tCatNameEmpty:'分类名称不能为空', tCatRenamed:'已重命名分类', tCatDeleted:'已删除分类',
     movedToOther:'{0} · {1} 个菜品移到「其他」',
@@ -1247,7 +1249,6 @@ const I18N = {
     tCannotSubmit:'无法提交', tNotFound:'菜单里找不到：', tSomeSkipped:'部分菜品已跳过',
     tOffDish:'（已下架菜品）', tSavedPaid:'已保存（已付款）', tModifiedSaved:'修改已保存',
     tOrderExists:'订单号已存在', tOrderNoUsed:'单号 {0} 已被使用，请换一个或留空自动生成',
-    tPaidSuccess:'已付款下单成功', tSuccess:'下单成功',
     orderInfo:'{0} 件 · {1} · 单号 {2}',
     tLoginSuccess:'登录成功', tAdminPrefix:'管理员 · ',
     eUserPass:'请输入用户名和密码', eWrong:'用户名或密码不正确',
@@ -1281,7 +1282,7 @@ const I18N = {
     emptyDone:'Nog geen afgeronde bestellingen', emptyDoneSub:'Tik in "Open" op een bestelling om af te ronden',
     editBtn:'Aanpassen', itemUnit:'st',
     close:'Sluiten', clickDishTip:'Tik op een gerecht om te strepen = geserveerd', servedCount:'Geserveerd {0}/{1}',
-    paid:'✓ Betaald', markPaid:'Markeer betaald', doneBtn:'Afronden', undoDone:'Terug naar open', inlineNote:'〔Opmerking:{0}〕',
+    paid:'✓ Betaald', markPaid:'Markeer betaald', doneBtn:'Afronden', undoDone:'Terug naar open', toOpen:'Naar Open', inlineNote:'〔Opmerking:{0}〕',
     myOrder:'Mijn bestelling', phOrderNo:'Bestelnummer',
     phOrderNote:'Opmerking hele bestelling (optioneel), bijv. tafel 7 / geen koriander',
     cancelEdit:'Annuleren', total:'Totaal', submit:'Bestelling plaatsen', submitPaid:'Bestellen (betaald)',
@@ -1318,7 +1319,6 @@ const I18N = {
     cancel:'Annuleren', addToOrder:'Toevoegen', toastDefault:'Bestelling geplaatst',
     optPriceSelected:'{0} · {1} gekozen', sauceLockedTip:'(optie gekozen, alleen saus met toeslag)',
     perServing:'/portie', cssDone:'Klaar', cssSauceOrder:'Weergavevolgorde bij bestellen (actief na opslaan)',
-    addedToOrder:'Toegevoegd',
     tPleaseCatName:'Voer een categorienaam in', tCatExists:'Deze categorie bestaat al', tCatAdded:'Categorie toegevoegd',
     tCatNameEmpty:'Categorienaam mag niet leeg zijn', tCatRenamed:'Categorie hernoemd', tCatDeleted:'Categorie verwijderd',
     movedToOther:'{0} · {1} gerechten verplaatst naar "Overig"',
@@ -1337,7 +1337,6 @@ const I18N = {
     tCannotSubmit:'Kan niet plaatsen', tNotFound:'Niet in menu: ', tSomeSkipped:'Sommige gerechten overgeslagen',
     tOffDish:'(uitgeschakeld gerecht)', tSavedPaid:'Opgeslagen (betaald)', tModifiedSaved:'Wijziging opgeslagen',
     tOrderExists:'Bestelnummer bestaat al', tOrderNoUsed:'Nummer {0} is al in gebruik, kies een ander of laat leeg',
-    tPaidSuccess:'Betaald besteld', tSuccess:'Besteld',
     orderInfo:'{0} st · {1} · Nr. {2}',
     tLoginSuccess:'Ingelogd', tAdminPrefix:'Beheerder · ',
     eUserPass:'Voer gebruikersnaam en wachtwoord in', eWrong:'Gebruikersnaam of wachtwoord onjuist',
@@ -1657,17 +1656,18 @@ function histCardHtml(o, newestUid){
       </div>
       <div class="hacts">
         <button class="hpay ${o.paid?'on':''}" data-pay="${orderUid(o)}">${o.paid?tr('paid'):tr('markPaid')}</button>
+        ${(isTel && !o.toOpen && historyTab!=='done') ? `<button class="hopen" data-toopen="${orderUid(o)}">${tr('toOpen')}</button>` : ''}
         <button class="hdone" data-done="${orderUid(o)}"${canDone?'':' disabled title="'+tr('tNeedPaid')+'"'}>${o.done?tr('undoDone'):tr('doneBtn')}</button>
       </div>
     </div>`;
 }
 
-// 该单是否属于当前标签：局部重渲染后归属会变（如电话单付款后转入待处理）时就退回整表渲染
+// 该单是否属于当前标签：局部重渲染后归属会变（如点「移到待处理」后转入待处理）时就退回整表渲染
 function cardInTab(o){
   if(historyTab==='done') return !!o.done;
   if(o.done) return false;
-  if(historyTab==='phone') return isTelNo(o.no) && !o.paid;
-  return !isTelNo(o.no) || o.paid;
+  if(historyTab==='phone') return isTelNo(o.no) && !o.toOpen;
+  return !isTelNo(o.no) || o.toOpen;
 }
 
 // 局部重渲染：只替换一张订单卡（高频点击时避免整表重排，减少低端机卡顿）。
@@ -1684,9 +1684,9 @@ function refreshCard(uid){
 function renderHistory(){
   const done = orders.filter(o=>o.done);
   const pend = orders.filter(o=>!o.done);
-  // 未付款的电话单（4 位号）单独显示在「电话」标签；电话单一旦付款就进入「待处理」待制作队列
-  const phone = pend.filter(o=>isTelNo(o.no) && !o.paid);
-  const open = pend.filter(o=>!isTelNo(o.no) || o.paid);
+  // 4 位号的电话单单独显示在「电话」标签，点卡片上的「移到待处理」才进入待制作队列
+  const phone = pend.filter(o=>isTelNo(o.no) && !o.toOpen);
+  const open = pend.filter(o=>!isTelNo(o.no) || o.toOpen);
   $('#tabPending').textContent = open.length;
   $('#tabPhone').textContent = phone.length;
   $('#tabDone').textContent = done.length;
@@ -2110,13 +2110,6 @@ $('#optAdd').addEventListener('click', ()=>{
   addItem(optDishId, opts, sauces, comments, stacks, note);
   flashCard(optDishId);
   closeOpt();
-  const parts = [dish.name];
-  if(opts.length) parts.push(opts.join('、'));
-  if(sauces.length) parts.push(tr('lblSauce') + sauceText(sauces));
-  if(comments.length) parts.push(tr('lblComment') + sauceText(comments));
-  if(stacks.length) parts.push(tr('lblStack') + stackText(stacks));
-  if(note) parts.push(tr('lblNote') + note);
-  showToast('🛒', tr('addedToOrder'), `${parts.join(' · ')} · ${eu(unit)}`);
 });
 
 $('#optCancel').addEventListener('click', closeOpt);
@@ -2682,9 +2675,19 @@ $('#history').addEventListener('click', e=>{
     if(o){
       o.paid = !o.paid;
       saveOrders();
-      // 归属标签不变（普通单红↔绿）→ 只重画这一张，避免整表重排；
-      // 电话单付款后要移入「待处理」→ 退回整表渲染
+      // 付款只在原地改配色（归属标签不变，电话单也不再自动跳走）→ 只重画这一张，避免整表重排
       if(cardInTab(o)) refreshCard(orderUid(o)); else renderHistory();
+      playClick();
+    }
+    return;
+  }
+  const openBtn = e.target.closest('[data-toopen]');
+  if(openBtn){                                             // 电话单：手动移到「待处理」
+    const o = orders.find(x=>orderUid(x)===openBtn.dataset.toopen);
+    if(o && !o.toOpen){
+      o.toOpen = true;
+      saveOrders();
+      renderHistory();                                     // 归属标签变了（电话 → 待处理）→ 整表重渲染
       playClick();
     }
     return;
@@ -2755,11 +2758,11 @@ $('#editCancel').addEventListener('click', ()=>{
 // 清空：清空当前标签页的订单
 $('#clearHistory').addEventListener('click', ()=>{
   if(!orders.length) return;
-  // 「已完成」清空已完成；「电话」只清未付款的电话单；「待处理」清其余未完成单（含已付款的电话单）
+  // 「已完成」清空已完成；「电话」只清还没移到待处理的电话单；「待处理」清其余未完成单（含已移到待处理的电话单）
   const keep = o => {
     if(historyTab==='done') return !o.done;
     if(o.done) return true;
-    const inPhone = isTelNo(o.no) && !o.paid;
+    const inPhone = isTelNo(o.no) && !o.toOpen;
     return historyTab==='phone' ? !inPhone : inPhone;
   };
   const removed = orders.filter(o=>!keep(o));
@@ -2840,7 +2843,6 @@ function submitOrder(paid){
     }
     orders.unshift({uid: newOrderUid(), no, src, at: Date.now(), time, items, count:n, total:t, note: orderNote.trim(), paid: !!paid});   // 排序用 at，与单号无关
     saveOrders(); renderHistory();
-    showToast(paid ? '💰' : '✅', paid ? tr('tPaidSuccess') : tr('tSuccess'), tr('orderInfo', n, eu(t), no));
   }
   cart = []; clearOrderMeta(); save(); renderMenu(); renderOrder();
 }
