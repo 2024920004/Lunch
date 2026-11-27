@@ -23,11 +23,33 @@ const K = {
   cats:     'snack:cats',
   users:    'snack:users',
   orders:   'snack:orders',
+  ordersHist: 'snack:orders_hist',     // 归档：已完成且超过 24 小时的订单（{ uid: 订单 }），平时不随轮询传输
   orderDel: 'snack:orderdel',  // 已删除订单的「墓碑」：{ 订单唯一标识: 删除时该单的提交时间 }
   prepDone:    'snack:prep_done',     // 备料单「已完成」标记：{ 订单uid: 标记时间 }（多设备共享）
   pendingDone: 'snack:pending_done',  // 待处理看板「已完成」标记：{ 订单uid: 标记时间 }（多设备共享）
   rev:      'snack:rev'
 };
+
+// 归档阈值：已完成且完成（或提交）超过 24 小时的订单，移出「活跃订单」列表、存入归档。
+// 这样日常轮询不再传输越积越多的历史订单（带宽大头）；「已完成」标签需要时再按 ?hist=1 拉取。
+const ARCHIVE_MS = 24 * 3600 * 1000;
+const isOldDone = (o, now) => !!o.done && (Number(o.doneAt) || Number(o.at) || 0) < (now - ARCHIVE_MS);
+
+// 归档数据是个 { uid: 订单 } 的对象；兼容「已被 JSON 自动解析成对象」与「仍是字符串」两种情况
+function parseHist(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try { const o = JSON.parse(raw); return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {}; }
+    catch (e) { return {}; }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  return {};
+}
+
+// 写入口令：设置了环境变量 SNACK_KEY 才启用（未设置 = 保持开放，向后兼容）。
+// 之后所有 PUT /api/state 必须带请求头 x-snack-key，防止任何人都能改数据。
+const SNACK_KEY = process.env.SNACK_KEY || '';
+const authOk = req => !SNACK_KEY || String(req.get('x-snack-key') || '') === SNACK_KEY;
 
 // 订单唯一标识：单号会重复（自动编号与手填撞号、两台设备各自编号），
 // 合并/删除一律按 uid 判定，单号只作显示。旧订单没有 uid 时按「单号+提交时间」推算，
@@ -113,15 +135,44 @@ function broadcast(rev) {
   for (const c of sseClients) { try { c.write(msg); } catch (e) { sseClients.delete(c); } }
 }
 
-// 读取全部共享数据（rev 为版本号，用于多设备判断是否有更新）
+// 读取共享数据。三种用法：
+//   /api/state                      → 全部（兼容旧客户端）
+//   /api/state?cols=menu,orders     → 只读指定的集合（各页面按需拉取，省命令/带宽）
+//   /api/state?hist=1               → 只读「归档订单」（已完成标签按需加载旧单时用）
+// rev 永远返回，用于多设备判断是否有更新。
 app.get('/api/state', async (req, res) => {
   if (!redis) return noRedis(res);
   try {
-    const [menu, cats, users, orders, prepDone, pendingDone, rev] = await Promise.all([
-      redis.get(K.menu), redis.get(K.cats), redis.get(K.users), redis.get(K.orders),
-      redis.get(K.prepDone), redis.get(K.pendingDone), redis.get(K.rev)
-    ]);
-    res.json({ menu, cats, users, orders, prepDone, pendingDone, rev: Number(rev) || 0 });
+    const cols = String(req.query.cols || '').split(',').map(s => s.trim()).filter(Boolean);
+    const wantHist = String(req.query.hist || '') === '1';
+    const all = cols.length === 0 && !wantHist;   // 没指定 cols 且不是只取归档 → 全量
+    const want = c => all || cols.includes(c);
+
+    const names = [], reqs = [];
+    const add = (name, key) => { if (want(name)) { names.push(name); reqs.push(redis.get(key)); } };
+    add('menu', K.menu); add('cats', K.cats); add('users', K.users);
+    add('orders', K.orders); add('prepDone', K.prepDone); add('pendingDone', K.pendingDone);
+    names.push('rev'); reqs.push(redis.get(K.rev));
+    if (wantHist) { names.push('ordersHist'); reqs.push(redis.get(K.ordersHist)); }
+
+    const vals = await Promise.all(reqs);
+    const out = {};
+    names.forEach((n, i) => { out[n] = vals[i]; });
+    out.rev = Number(out.rev) || 0;
+    if (out.ordersHist !== undefined) out.ordersHist = Object.values(parseHist(out.ordersHist));
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ error: String(e && e.message || e) });
+  }
+});
+
+// 轻量版本号查询：前端轮询先用它比对「有没有更新」，没变就不拉全量。
+// 只读 1 个 key（1 条命令），把每次轮询的开销从 7 条命令降到 1 条。
+app.get('/api/rev', async (req, res) => {
+  if (!redis) return noRedis(res);
+  try {
+    const rev = await redis.get(K.rev);
+    res.json({ rev: Number(rev) || 0 });
   } catch (e) {
     res.status(500).json({ error: String(e && e.message || e) });
   }
@@ -131,19 +182,29 @@ app.get('/api/state', async (req, res) => {
 // 订单特殊处理：按唯一标识「合并」而不是整段覆盖，避免多台设备同时下单时互相把对方的新单冲掉
 app.put('/api/state', async (req, res) => {
   if (!redis) return noRedis(res);
+  if (!authOk(req)) return res.status(401).json({ error: '口令错误或缺失 / key required' });
   try {
     const body = req.body || {};
     const out = { ok: true };
 
-    // ---- 订单：合并 + 删除墓碑 ----
+    // ---- 订单：合并 + 删除墓碑 + 归档「已完成且超过 24 小时」的单 ----
     if (body.orders !== undefined || body.orderDel !== undefined) {
       const [cur, tombRaw] = await Promise.all([redis.get(K.orders), redis.get(K.orderDel)]);
       const tomb = (tombRaw && typeof tombRaw === 'object' && !Array.isArray(tombRaw)) ? { ...tombRaw } : {};
       putTombstone(tomb, body.orderDel);
       const merged = mergeOrders(cur, body.orders, tomb);
-      await Promise.all([redis.set(K.orders, merged), redis.set(K.orderDel, tomb)]);
+      const now = Date.now();
+      const toArch = merged.filter(o => isOldDone(o, now));
+      const active = merged.filter(o => !isOldDone(o, now));
+      await Promise.all([redis.set(K.orders, active), redis.set(K.orderDel, tomb)]);
+      // 有需要归档的单才去读/写归档（避免每次点单都读一遍越积越大的历史，反而更费带宽）
+      if (toArch.length) {
+        const hist = parseHist(await redis.get(K.ordersHist));
+        for (const o of toArch) hist[orderUid(o)] = o;
+        await redis.set(K.ordersHist, hist);
+      }
       // 把合并后的权威结果回给客户端，保证各设备立刻收敛
-      out.orders = merged;
+      out.orders = active;
     }
 
     // ---- 「已完成」标记：按 uid 取并集，把合并后的权威结果回给客户端，保证多人立刻收敛 ----
@@ -155,6 +216,9 @@ app.put('/api/state', async (req, res) => {
       out.prepDone = prep || {};
       out.pendingDone = pend || {};
     }
+
+    // ---- 清空「已完成」时，连归档里的历史单一并清掉 ----
+    if (body.clearHist) await redis.del(K.ordersHist);
 
     // ---- 其余集合：整段覆盖即可 ----
     const jobs = [];

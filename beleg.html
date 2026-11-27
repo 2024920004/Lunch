@@ -123,12 +123,14 @@ const I18N = {
         connOk:'已连接', connOffline:'离线·本机数据', connErr:'未连接',
         connErrFull:'连接失败：读不到数据。请在店里那台跑服务的机器上打开本页面。',
         optsPrefix:'可选：', saucesPrefix:'蘸料：', commentsPrefix:'评论：', stacksPrefix:'可叠加：', notePrefix:'备注：',
-        markDone:'已完成', undo:'撤回', nOrders:'{0} 单', navPending:'待处理订单' },
+        markDone:'已完成', undo:'撤回', nOrders:'{0} 单', navPending:'待处理订单',
+        askKey:'请输入写入口令（防止他人改动数据）' },
   nl: { title:'Overzicht', tabPending:'Te maken', tabAll:'Alles', empty:'Geen Beleg / plain bestellingen',
         connOk:'Verbonden', connOffline:'Offline · lokaal', connErr:'Niet verbonden',
         connErrFull:'Verbinding mislukt: geen gegevens. Open deze pagina op het toestel dat de server draait.',
         optsPrefix:'Keuzes: ', saucesPrefix:'Sausen: ', commentsPrefix:'Opmerkingen: ', stacksPrefix:'Stapelbaar: ', notePrefix:'Opmerking: ',
-        markDone:'Afgerond', undo:'Terugzetten', nOrders:'{0} bestellingen', navPending:'Openstaand' }
+        markDone:'Afgerond', undo:'Terugzetten', nOrders:'{0} bestellingen', navPending:'Openstaand',
+        askKey:'Voer de schrijfsleutel in (tegen ongewenste wijzigingen)' }
 };
 function t(k, ...a){ let s = (I18N[lang] && I18N[lang][k]) || (I18N.zh[k]) || k; a.forEach((v,i)=>{ s = s.replace('{'+i+'}', v); }); return s; }
 
@@ -158,6 +160,21 @@ const norm = v => String(v == null ? '' : v).toLowerCase().trim();
 // 「Beleg」「plain」按分类匹配（忽略大小写，允许包含关系）
 const isTarget = v => /beleg|plain/.test(norm(v));
 
+// 写入鉴权：后端设了 SNACK_KEY 时，PUT 需带 x-snack-key；401 时提示输入一次并记住
+const KEY_STORE = 'snack_key_v1';
+const getKey = () => localStorage.getItem(KEY_STORE) || '';
+async function apiPut(body){
+  const headers = { 'Content-Type':'application/json' };
+  const k = getKey(); if(k) headers['x-snack-key'] = k;
+  let r = await fetch(API_BASE + '/api/state', { method:'PUT', headers, body: JSON.stringify(body) });
+  if(r.status === 401){
+    const kk = (window.prompt(t('askKey')) || '').trim();
+    if(kk){ localStorage.setItem(KEY_STORE, kk); headers['x-snack-key'] = kk;
+      r = await fetch(API_BASE + '/api/state', { method:'PUT', headers, body: JSON.stringify(body) }); }
+  }
+  return r;
+}
+
 function applyLang(){
   document.documentElement.lang = lang === 'nl' ? 'nl' : 'zh-CN';
   document.title = 'Beleg · plain · ' + t('title');
@@ -170,7 +187,7 @@ function applyLang(){
 // ===================== 取数 =====================
 async function load(){
   try{
-    const r = await fetch(API_BASE + '/api/state', { cache:'no-store' });
+    const r = await fetch(API_BASE + '/api/state?cols=menu,orders,prepDone', { cache:'no-store' });
     if(!r.ok) throw new Error('HTTP ' + r.status);
     const s = await r.json();
     if(s && s.error) throw new Error(s.error);
@@ -188,6 +205,7 @@ async function load(){
     prunePrepDone();
     lastErr = false; offline = false;
     setConn('ok');
+    appliedRev = Number(s.rev) || 0;   // 已完整应用这一版，之后轮询可据此跳过没变化的全量拉取
   }catch(e){
     // 连不上后端：退回本机缓存（和主应用用的是同一份 localStorage）
     const local = readLocal();
@@ -358,11 +376,7 @@ function unmarkPrepDone(uid){
 async function pushMarks(){
   marksDirty = true;
   try{
-    const r = await fetch(API_BASE + '/api/state', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prepDone })
-    });
+    const r = await apiPut({ prepDone });
     if(!r.ok) return;
     const j = await r.json();
     if(j && j.prepDone && typeof j.prepDone === 'object'){
@@ -388,11 +402,24 @@ document.addEventListener('visibilitychange', () => { if(!document.hidden) reloa
 
 // ===================== 启动 =====================
 // 取数去重：3 秒轮询与实时推送可能同时到达，避免并发 load 造成闪烁/竞态；在途时只标记，结束再补一次
-let loadBusy = false, loadAgain = false;
+let loadBusy = false, loadAgain = false, appliedRev = -1;   // appliedRev：最近一次「完整应用」过的云端版本号
+// 轮询预检：只读 1 个「版本号」（1 条 Redis 命令）。与上次完整应用过的版本一致 → 云端没变，整轮跳过不拉全量。
+async function revUnchanged(){
+  try{
+    const r = await fetch(API_BASE + '/api/rev', { cache:'no-store' });
+    if(!r.ok) return false;
+    const j = await r.json();
+    return (Number(j.rev) || 0) === appliedRev;
+  }catch(e){ return false; }
+}
 async function reload(){
   if(loadBusy){ loadAgain = true; return; }
   loadBusy = true;
-  try{ await load(); } finally{ loadBusy = false; if(loadAgain){ loadAgain = false; reload(); } }
+  try{
+    // 没有待推送标记时先比版本号：没变就跳过全量拉取（省命令/带宽）
+    if(!marksDirty && await revUnchanged()) return;
+    await load();
+  } finally{ loadBusy = false; if(loadAgain){ loadAgain = false; reload(); } }
 }
 // 实时推送（SSE）：别的设备一改动，后端立刻推来版本号 → 立即刷新，几乎零延迟；断线自动重连，期间靠轮询兜底
 function startEvents(){

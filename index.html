@@ -1188,6 +1188,7 @@ const I18N = {
     logout:'退出', roleAdmin:'管理员', roleUser:'普通用户',
     navOrder:'点单', navMenu:'菜品管理', navUsers:'用户管理', navBeleg:'备料单', navPending:'待处理',
     cloudConnecting:'连接中…', cloudOnline:'云端已连接', cloudOffline:'离线（仅本机）',
+    askKey:'请输入写入口令（防止他人改动数据）',
     pendingTab:'待处理', doneTab:'已完成', phoneTab:'电话', clear:'清空', clearDone:'清空已完成',
     emptyPending:'还没有已提交的订单', emptyPendingSub:'提交后会排在最下面',
     emptyPhone:'还没有电话订单', emptyPhoneSub:'4 位号码的订单会显示在这里',
@@ -1276,6 +1277,7 @@ const I18N = {
     logout:'Uitloggen', roleAdmin:'Beheerder', roleUser:'Gebruiker',
     navOrder:'Bestellen', navMenu:'Menu beheer', navUsers:'Gebruikers', navBeleg:'Overzicht', navPending:'Openstaand',
     cloudConnecting:'Verbinden…', cloudOnline:'Cloud verbonden', cloudOffline:'Offline (alleen lokaal)',
+    askKey:'Voer de schrijfsleutel in (tegen ongewenste wijzigingen)',
     pendingTab:'Open', doneTab:'Afgerond', phoneTab:'Telefoon', clear:'Wissen', clearDone:'Afgeronde wissen',
     emptyPending:'Nog geen bestellingen', emptyPendingSub:'Verschijnen onderaan na verzenden',
     emptyPhone:'Nog geen telefoonbestellingen', emptyPhoneSub:'Bestellingen met een 4-cijferig nummer staan hier',
@@ -1606,6 +1608,10 @@ function itemUnit(item){
 let historyTab = 'pending';
 // 备料单（beleg 页）的「已完成」标记：{ 订单uid: 标记时间 }，正=完成、负=撤回；只读，用于显示绿 ✔️
 let prepDone = {};
+// 归档的历史订单（已完成且超过 24 小时）：平时不随轮询传输，打开「已完成」标签时按需拉取，
+// 拉来后打上 __arch 标记 → 卡片只读（不显示付款/完成按钮），避免改动到旧单。
+let ordersHist = [];
+let histLoading = false;
 
 // 「已完成」按点击先后排序（后点的排前面）；「待处理」里被退回的订单同样置顶
 let lastClickAt = 0;
@@ -1617,6 +1623,8 @@ function isTelNo(no){ return /^\d{4}$/.test(String(no == null ? '' : no)); }
 // 一张订单卡片的 HTML。整表渲染（renderHistory）与局部重渲染（refreshCard）共用，
 // 保证两条路径画出来的卡片完全一致。
 function histCardHtml(o, newestUid){
+  // 归档的历史单：只读，不显示付款/完成按钮
+  const arch = !!o.__arch;
   // 该单已在 beleg 页点「完成」（prepDone 正值）→ 其 Beleg/plain 菜品行显示绿 ✔️
   const prepIsDone = Number(prepDone[orderUid(o)]) > 0;
   const items = sortItems(o.items).map(i=>{
@@ -1654,11 +1662,11 @@ function histCardHtml(o, newestUid){
           <span class="htotal">${eu(o.total)}</span>
         </span>
       </div>
-      <div class="hacts">
+      ${arch ? '' : `<div class="hacts">
         <button class="hpay ${o.paid?'on':''}" data-pay="${orderUid(o)}">${o.paid?tr('paid'):tr('markPaid')}</button>
         ${(isTel && !o.toOpen && historyTab!=='done') ? `<button class="hopen" data-toopen="${orderUid(o)}">${tr('toOpen')}</button>` : ''}
         <button class="hdone" data-done="${orderUid(o)}"${canDone?'':' disabled title="'+tr('tNeedPaid')+'"'}>${o.done?tr('undoDone'):tr('doneBtn')}</button>
-      </div>
+      </div>`}
     </div>`;
 }
 
@@ -1680,9 +1688,23 @@ function refreshCard(uid){
   el.outerHTML = histCardHtml(o, nw ? nw.dataset.uid : null);
 }
 
+// 订单可见范围（按「下单时间」的本地日历日）：管理员=含今天在内共 7 个日历日；普通用户=仅今天
+const DAY_MS = 24*3600*1000;
+function dayStart(ts){ const d = new Date(ts); d.setHours(0,0,0,0); return d.getTime(); }
+function orderVisible(o){
+  const from = dayStart(Date.now()) - (isAdmin() ? 6*DAY_MS : 0);
+  return (Number(o.at) || 0) >= from;
+}
+
 // 渲染已提交订单
 function renderHistory(){
-  const done = orders.filter(o=>o.done);
+  // 时间可见范围仅作用于「已完成」历史（普通用户=当天；管理员=含今天共 7 个日历日）；
+  // 「待处理/电话」是实时工作队列，未完成的单一律全部显示，避免隔天未处理的单被藏掉。
+  const vis = o => orderVisible(o);
+  // 「已完成」= 活跃里已完成的 + 归档的历史单（按 uid 去重，避免同一单重复出现）
+  const done = [], doneSeen = new Set();
+  for(const o of orders) if(o.done && vis(o)){ const u=orderUid(o); if(!doneSeen.has(u)){ doneSeen.add(u); done.push(o); } }
+  for(const o of ordersHist) if(vis(o)){ const u=orderUid(o); if(!doneSeen.has(u)){ doneSeen.add(u); done.push(o); } }
   const pend = orders.filter(o=>!o.done);
   // 4 位号的电话单单独显示在「电话」标签，点卡片上的「移到待处理」才进入待制作队列
   const phone = pend.filter(o=>isTelNo(o.no) && !o.toOpen);
@@ -1860,11 +1882,12 @@ function renderOrder(){
 }
 
 function save(){ localStorage.setItem(STORE_KEY, JSON.stringify(cart)); }
-function saveOrders(removed){
+function saveOrders(removed, clearHist){
   localStorage.setItem(ORDER_KEY, JSON.stringify(orders));
   // 记录被删掉的订单（唯一标识 + 原提交时间），云端据此做删除，合并时不会把删掉的又拉回来
   if(Array.isArray(removed) && removed.length)
     orderDelPending = orderDelPending.concat(removed.map(o=>({uid:orderUid(o), no:o.no, at:o.at})));
+  if(clearHist) clearHistPending = true;   // 清空「已完成」时，连归档里的历史单一起清（随下一次推送告诉云端）
   cloudPush('orders');
 }
 
@@ -2595,6 +2618,7 @@ $('#htabs').addEventListener('click', e=>{
   if(!b) return;
   historyTab = b.dataset.tab;
   renderHistory();
+  if(historyTab==='done') loadHist();   // 「已完成」：按需拉取归档的历史订单
 });
 
 // ---------- 待处理订单详情：点整张卡片打开，逐条点菜品画线（= 已给客人） ----------
@@ -2757,8 +2781,8 @@ $('#editCancel').addEventListener('click', ()=>{
 
 // 清空：清空当前标签页的订单
 $('#clearHistory').addEventListener('click', ()=>{
-  if(!orders.length) return;
-  // 「已完成」清空已完成；「电话」只清还没移到待处理的电话单；「待处理」清其余未完成单（含已移到待处理的电话单）
+  if(!orders.length && !ordersHist.length) return;
+  // 「已完成」清空已完成（含归档的历史单）；「电话」只清还没移到待处理的电话单；「待处理」清其余未完成单（含已移到待处理的电话单）
   const keep = o => {
     if(historyTab==='done') return !o.done;
     if(o.done) return true;
@@ -2767,7 +2791,9 @@ $('#clearHistory').addEventListener('click', ()=>{
   };
   const removed = orders.filter(o=>!keep(o));
   orders = orders.filter(keep);
-  saveOrders(removed); renderHistory();
+  const clearAllHist = historyTab==='done' && ordersHist.length > 0;
+  if(historyTab==='done') ordersHist = [];            // 已完成的归档一并清掉
+  saveOrders(removed, clearAllHist); renderHistory();
 });
 
 // 提交：paid=true 表示「已付款下单」，下单时直接标记为已付款
@@ -2890,6 +2916,8 @@ function applyAuth(){
   // 清空「我的订单」所有用户都能用；删除已完成订单仅限管理员
   $('#clearHistory').style.display = isAdmin() ? '' : 'none';
   renderUsers();
+  renderHistory();               // 按当前角色重算可见范围（普通用户只看当天，管理员看 7 天）
+  if(isAdmin()) loadHist();      // 管理员看 7 天：自动加载云端归档的历史旧单
 }
 
 // 登录 / 注册 表单切换
@@ -2979,14 +3007,31 @@ $('#logoutBtn').addEventListener('click', ()=>{
 // ===== 云端同步（Render Node 后端 + Upstash Redis）=====
 // 与后端同源部署时留空；本地前后端分开跑可改成 'http://localhost:3000'
 const API_BASE = '';
+// 写入口令：后端设了环境变量 SNACK_KEY 才需要（未设则忽略）。口令存在本机，写入时随请求头带上。
+const KEY_STORE = 'snack_key_v1';
+const getKey = () => localStorage.getItem(KEY_STORE) || '';
+// 带口令的写请求（PUT）：遇到 401（说明云端启用了口令）时提示输入一次，输入后自动重试一次。
+async function apiPut(url, body){
+  const headers = { 'Content-Type':'application/json' };
+  const k = getKey(); if(k) headers['x-snack-key'] = k;
+  let r = await fetch(url, { method:'PUT', headers, body: JSON.stringify(body) });
+  if(r.status === 401){
+    const kk = (window.prompt(tr('askKey')) || '').trim();
+    if(kk){ localStorage.setItem(KEY_STORE, kk); headers['x-snack-key'] = kk;
+      r = await fetch(url, { method:'PUT', headers, body: JSON.stringify(body) }); }
+  }
+  return r;
+}
 let cloudOn = false;          // 是否已连上后端
 let cloudState = 'connecting';// 连接状态：connecting / on / off
 let cloudRev = -1;            // 已知的服务端版本号
+let appliedRev = -1;          // 最近一次「完整应用」过的服务端版本号（只拉全量成功后才更新，用于轮询预检）
 const COLLS = ['menu','cats','users','orders'];
 const dirty = {};             // 本地改了、待推送的集合
 const timers = {};            // 推送防抖定时器
 const snap = {};              // 上次与云端对齐的数据快照（JSON 字符串）
 let orderDelPending = [];     // 待通知云端的「已删除订单」[{uid, no, at}]（防止合并时把删掉的重又拉回来）
+let clearHistPending = false; // 本次推送要连带清空云端的归档历史（清空「已完成」时）
 // 订单「增量上传」：只发本机新增/改动过的单，避免每次点击都把整份订单（可能上千单）传上去
 const ordersBase = new Map(); // uid -> 已与云端对齐的那版订单 JSON
 let ordersFlushing = false;   // 订单是否正在推送（串行化：快速连点时同一时刻只发一个）
@@ -3041,14 +3086,14 @@ async function cloudFlush(name){
   }else{
     patch[name] = collData(name);
   }
+  if(name === 'orders' && clearHistPending) patch.clearHist = true;   // 清空「已完成」：连带清空云端归档
   try{
-    const r = await fetch(API_BASE + '/api/state', {
-      method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(patch)
-    });
+    const r = await apiPut(API_BASE + '/api/state', patch);
     if(!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if(typeof j.rev === 'number') cloudRev = j.rev;
     if(name === 'orders'){
+      clearHistPending = false;   // 归档清空已成功带到云端（若失败上面已 throw，下次重试仍带着）
       if(sentDel.length){
         const sentUids = new Set(sentDel.map(d=>d.uid));
         orderDelPending = orderDelPending.filter(d=>!sentUids.has(d.uid));
@@ -3108,6 +3153,7 @@ function applyRemote(s){
     snap.orders = JSON.stringify(orders); ordersCh = true;
     // 云端这版已对齐，作为增量上传的基准（含其它设备的单，下次只发改动过的）
     markOrdersSynced(s.orders);
+    if(historyTab==='done') loadHist();   // 「已完成」标签开着 → 归档也可能变了，顺带刷新
   }
   // 备料单「已完成」标记（beleg 页写入云端）：变了就重渲染订单卡片，把绿 ✔️ 显示出来
   if(s.prepDone && typeof s.prepDone === 'object' && !Array.isArray(s.prepDone) && JSON.stringify(s.prepDone)!==snap.prepDone){
@@ -3118,10 +3164,26 @@ function applyRemote(s){
   else if(prepCh){ renderHistory(); }
   if(usersCh && document.getElementById('view-users').classList.contains('active')) renderUsers();
 }
-async function cloudGet(){
-  const r = await fetch(API_BASE + '/api/state');
+// 拉取云端数据：cols 指定只取哪些集合（省命令/带宽）；hist=true 只取归档的历史订单
+async function cloudGet(cols, hist){
+  const q = [];
+  if(cols) q.push('cols=' + cols);
+  if(hist) q.push('hist=1');
+  const r = await fetch(API_BASE + '/api/state' + (q.length ? '?' + q.join('&') : ''), { cache:'no-store' });
   if(!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
+}
+// 「已完成」标签按需拉取归档的历史订单（平时不随轮询传输，省带宽）。拉回来的单打上 __arch → 卡片只读。
+// 仅管理员需要（管理员看 7 天，含归档旧单；普通用户只看当天，归档旧单自动排除）。
+async function loadHist(){
+  if(!isAdmin() || histLoading) return;
+  histLoading = true;
+  try{
+    const j = await cloudGet(null, true);
+    ordersHist = Array.isArray(j.ordersHist) ? j.ordersHist.map(o=>{ o.__arch = true; return o; }) : [];
+    renderHistory();
+  }catch(e){ /* 离线时先只显示本机已知的已完成单 */ }
+  finally{ histLoading = false; }
 }
 // 首次连接：云端为空就把本机现有数据上传（迁移），否则拉取云端数据
 async function cloudInit(){
@@ -3131,11 +3193,11 @@ async function cloudInit(){
     if((Number(s.rev)||0) === 0){
       const patch = {};
       COLLS.forEach(c=>{ patch[c] = collData(c); });
-      const r = await fetch(API_BASE + '/api/state', {
-        method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(patch)
-      });
+      const r = await apiPut(API_BASE + '/api/state', patch);
+      if(!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       if(typeof j.rev === 'number') cloudRev = j.rev;
+      appliedRev = cloudRev;                       // 本机数据已整份上传，等于云端当前状态
       // 先建立增量基准：orderUid 会把 uid 写回订单对象，快照必须在这之后再取，两边才一致
       markOrdersSynced();
       COLLS.forEach(c=>{ snap[c] = JSON.stringify(collData(c)); dirty[c] = false; });
@@ -3143,16 +3205,31 @@ async function cloudInit(){
     }else{
       cloudRev = Number(s.rev) || 0;
       applyRemote(s);
+      appliedRev = cloudRev;                       // 已完整应用这一版，之后轮询可据此跳过没变化的全量拉取
     }
   }catch(e){ setCloud(false); }
 }
 // 之后定时拉取，有更新就应用（SSE 实时推送到达时也会立刻调用它）
 let pollBusy = false, pollAgain = false;
+// 轮询预检：只读 1 个「版本号」（1 条 Redis 命令）。与「上次完整应用过的版本」一致，说明云端确实没变，
+// 可以整轮跳过、不拉全量（把每次轮询的 7 条命令 / 一份全量数据降到 1 条命令）。读不到就返回 false 退回全量拉取。
+async function revUnchanged(){
+  try{
+    const r = await fetch(API_BASE + '/api/rev', { cache:'no-store' });
+    if(!r.ok) return false;
+    const j = await r.json();
+    setCloud(true);
+    return (Number(j.rev) || 0) === appliedRev;
+  }catch(e){ return false; }   // 预检失败不改变连接状态，交给随后的全量拉取去判定
+}
 async function cloudPoll(){
   if(document.hidden) return;
   if(pollBusy){ pollAgain = true; return; }   // 在途时只做标记，等这轮结束再补一轮（不丢掉最新推送）
   pollBusy = true;
   try{
+    // 没有本地待推送改动时，先花 1 条命令比版本号：没变就直接跳过，不拉全量
+    const hasDirty = COLLS.some(c=>dirty[c]);
+    if(!hasDirty && await revUnchanged()) return;
     let s = await cloudGet();
     setCloud(true);
     // 清掉「僵尸」dirty 标记：本地内容其实已经和上次同步的快照一致，
@@ -3162,11 +3239,12 @@ async function cloudPoll(){
     let flushed = false;
     for(const c of COLLS){ if(dirty[c]){ await cloudFlush(c); flushed = true; } }
     if(flushed) s = await cloudGet();
-    // 每次都应用一遍：applyRemote 内部按 JSON 快照比对，只有真正变化的集合才重渲染。
-    // 不能因 rev 相同就跳过 —— 本机自己 PUT 后 cloudRev 已是最新（可能已含别处写入的 prepDone），
-    // 若提前 return，备料单的「已完成」标记会一直应用不上，绿 ✔️ 不出现。
+    // 每次拉到全量都应用一遍：applyRemote 内部按 JSON 快照比对，只有真正变化的集合才重渲染。
+    // 版本号只看「是否拉过全量」——本机 PUT 的响应可能只含自己推送的那部分（不含别处写入的 prepDone），
+    // 所以只有「整份 GET 成功应用」后才能更新 appliedRev，否则会把没应用的版本号当成已同步而漏掉更新。
     cloudRev = Number(s.rev) || 0;
     applyRemote(s);
+    if(!COLLS.some(c=>dirty[c])) appliedRev = cloudRev;   // 没有被跳过的集合才算完整应用
   }catch(e){ setCloud(false); }
   finally{
     pollBusy = false;
