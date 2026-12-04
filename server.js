@@ -124,7 +124,7 @@ app.get('/api/events', (req, res) => {
     'Connection': 'keep-alive',
     'X-Accel-Buffering': 'no'
   });
-  res.write('retry: 3000\n\n');
+  res.write('retry: 1500\n\n');   // 断线后 1.5 秒内自动重连（默认 3 秒，缩短可更快恢复实时推送）
   res.write(`data: ${JSON.stringify({ rev: 0 })}\n\n`);   // 先发一帧，让前端立刻握手
   sseClients.add(res);
   const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch (e) { /* 连接已断，close 事件会清理 */ } }, 20000);

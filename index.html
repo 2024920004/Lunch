@@ -3117,12 +3117,13 @@ function setCloud(ok){
   if(b){ b.classList.toggle('on', ok); b.classList.toggle('off', !ok); }
   if(t) t.textContent = tr(ok ? 'cloudOnline' : 'cloudOffline');
 }
-// 本地改动后把对应集合推送到云端（防抖 350ms）
+// 本地改动后把对应集合推送到云端（防抖）
+// 订单用更短的防抖（150ms）：新单一提交就尽快上传 → 服务端广播 → 另一台 iPad 几乎立刻看到。
 function cloudPush(name){
   if(!cloudOn) return;
   dirty[name] = true;
   clearTimeout(timers[name]);
-  timers[name] = setTimeout(()=>cloudFlush(name), 350);
+  timers[name] = setTimeout(()=>cloudFlush(name), name === 'orders' ? 150 : 350);
 }
 async function cloudFlush(name){
   // 不看 cloudOn：上次请求失败（例如手机短暂断网）时也要继续重试，
@@ -3268,14 +3269,16 @@ async function revUnchanged(){
     return (Number(j.rev) || 0) === appliedRev;
   }catch(e){ return false; }   // 预检失败不改变连接状态，交给随后的全量拉取去判定
 }
-async function cloudPoll(){
+// skipRevCheck=true 表示「已经确定云端有更新」（收到 SSE 推送时），省掉 1 次版本号预检，
+// 直接拉全量 → 少一个来回，另一台设备的新单显示得更快。
+async function cloudPoll(skipRevCheck){
   if(document.hidden) return;
   if(pollBusy){ pollAgain = true; return; }   // 在途时只做标记，等这轮结束再补一轮（不丢掉最新推送）
   pollBusy = true;
   try{
     // 没有本地待推送改动时，先花 1 条命令比版本号：没变就直接跳过，不拉全量
     const hasDirty = COLLS.some(c=>dirty[c]);
-    if(!hasDirty && await revUnchanged()) return;
+    if(!skipRevCheck && !hasDirty && await revUnchanged()) return;
     let s = await cloudGet();
     setCloud(true);
     // 清掉「僵尸」dirty 标记：本地内容其实已经和上次同步的快照一致，
@@ -3303,7 +3306,7 @@ function startEvents(){
   if(!('EventSource' in window)) return;
   try{
     const es = new EventSource(API_BASE + '/api/events');
-    es.onmessage = ()=>{ cloudPoll(); };
+    es.onmessage = ()=>{ cloudPoll(true); };   // 收到推送=云端已变，跳过版本号预检直接拉最新
     es.onerror = ()=>{ /* 断线后 EventSource 会自动重连；期间靠轮询兜底 */ };
   }catch(e){ /* 不支持就纯靠轮询 */ }
 }
