@@ -679,6 +679,13 @@
   .om-line.given .om-info,.om-line.given .om-price{
     text-decoration:line-through;text-decoration-thickness:2px;color:var(--sub);
   }
+  /* 今日出售统计：只读列表（沿用 om-line 排版，但不可点、无 hover 变化） */
+  .om-line.sold{cursor:default;}
+  .om-line.sold:hover{border-color:var(--line);background:#fff;}
+  .om-line .sold-desc{color:var(--sub);font-weight:600;}
+  /* 今日出售：分类分组标题 */
+  .sold-cat{font-size:12.5px;font-weight:800;color:var(--sub);letter-spacing:.5px;margin-top:6px;}
+  .sold-cat:first-child{margin-top:0;}
 
   /* 订单区 */
   .order{
@@ -928,6 +935,7 @@
   </div>
   <a class="nav-btn" id="belegLink" href="beleg.html" target="_blank" rel="noopener" data-i18n="navBeleg">备料单</a>
   <a class="nav-btn" id="pendingLink" href="pending.html" target="_blank" rel="noopener" data-i18n="navPending">待处理</a>
+  <button class="nav-btn" id="soldBtn" data-i18n="navSold">今日出售</button>
   <div class="spacer"></div>
   <span class="cloud" id="cloudBadge" title="云端同步状态"><span class="dot"></span><span id="cloudText" data-i18n="cloudConnecting">连接中…</span></span>
   <div class="lang" id="langSwitch">
@@ -1133,6 +1141,19 @@
   </div>
 </div>
 
+<div class="modal" id="soldModal">
+  <div class="modal-card">
+    <div class="modal-body">
+      <h3 id="soldTitle">—</h3>
+      <div class="msub" id="soldSub"></div>
+      <div class="om-list" id="soldList"></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-primary" id="soldClose" data-i18n="close">关闭</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast">
   <div class="ico" id="toastIco">✅</div>
   <div class="t1" id="toastTitle" data-i18n="toastDefault">下单成功</div>
@@ -1187,6 +1208,8 @@ const I18N = {
     noAccount:'还没有账号？', haveAccount:'已有账号？', backToLogin:'返回登录',
     logout:'退出', roleAdmin:'管理员', roleUser:'普通用户',
     navOrder:'点单', navMenu:'菜品管理', navUsers:'用户管理', navBeleg:'备料单', navPending:'待处理',
+    navSold:'今日出售', soldTitle:'今日出售的小吃', soldSub:'共 {0} 份 · {1} 种', soldUnit:'份',
+    soldEmpty:'今天还没有已完成的订单',
     cloudConnecting:'连接中…', cloudOnline:'云端已连接', cloudOffline:'离线（仅本机）',
     askKey:'请输入写入口令（防止他人改动数据）',
     pendingTab:'待处理', doneTab:'已完成', phoneTab:'电话', clear:'清空', clearDone:'清空已完成',
@@ -1276,6 +1299,8 @@ const I18N = {
     noAccount:'Nog geen account?', haveAccount:'Al een account?', backToLogin:'Terug naar inloggen',
     logout:'Uitloggen', roleAdmin:'Beheerder', roleUser:'Gebruiker',
     navOrder:'Bestellen', navMenu:'Menu beheer', navUsers:'Gebruikers', navBeleg:'Overzicht', navPending:'Openstaand',
+    navSold:'Vandaag verkocht', soldTitle:'Vandaag verkocht', soldSub:'{0} stuks · {1} soorten', soldUnit:'stuks',
+    soldEmpty:'Nog geen afgeronde bestellingen vandaag',
     cloudConnecting:'Verbinden…', cloudOnline:'Cloud verbonden', cloudOffline:'Offline (alleen lokaal)',
     askKey:'Voer de schrijfsleutel in (tegen ongewenste wijzigingen)',
     pendingTab:'Open', doneTab:'Afgerond', phoneTab:'Telefoon', clear:'Wissen', clearDone:'Afgeronde wissen',
@@ -1608,10 +1633,6 @@ function itemUnit(item){
 let historyTab = 'pending';
 // 备料单（beleg 页）的「已完成」标记：{ 订单uid: 标记时间 }，正=完成、负=撤回；只读，用于显示绿 ✔️
 let prepDone = {};
-// 归档的历史订单（已完成且超过 24 小时）：平时不随轮询传输，打开「已完成」标签时按需拉取，
-// 拉来后打上 __arch 标记 → 卡片只读（不显示付款/完成按钮），避免改动到旧单。
-let ordersHist = [];
-let histLoading = false;
 
 // 「已完成」按点击先后排序（后点的排前面）；「待处理」里被退回的订单同样置顶
 let lastClickAt = 0;
@@ -1623,8 +1644,6 @@ function isTelNo(no){ return /^\d{4}$/.test(String(no == null ? '' : no)); }
 // 一张订单卡片的 HTML。整表渲染（renderHistory）与局部重渲染（refreshCard）共用，
 // 保证两条路径画出来的卡片完全一致。
 function histCardHtml(o, newestUid){
-  // 归档的历史单：只读，不显示付款/完成按钮
-  const arch = !!o.__arch;
   // 该单已在 beleg 页点「完成」（prepDone 正值）→ 其 Beleg/plain 菜品行显示绿 ✔️
   const prepIsDone = Number(prepDone[orderUid(o)]) > 0;
   const items = sortItems(o.items).map(i=>{
@@ -1662,11 +1681,11 @@ function histCardHtml(o, newestUid){
           <span class="htotal">${eu(o.total)}</span>
         </span>
       </div>
-      ${arch ? '' : `<div class="hacts">
+      <div class="hacts">
         <button class="hpay ${o.paid?'on':''}" data-pay="${orderUid(o)}">${o.paid?tr('paid'):tr('markPaid')}</button>
         ${(isTel && !o.toOpen && historyTab!=='done') ? `<button class="hopen" data-toopen="${orderUid(o)}">${tr('toOpen')}</button>` : ''}
         <button class="hdone" data-done="${orderUid(o)}"${canDone?'':' disabled title="'+tr('tNeedPaid')+'"'}>${o.done?tr('undoDone'):tr('doneBtn')}</button>
-      </div>`}
+      </div>
     </div>`;
 }
 
@@ -1688,23 +1707,19 @@ function refreshCard(uid){
   el.outerHTML = histCardHtml(o, nw ? nw.dataset.uid : null);
 }
 
-// 订单可见范围（按「下单时间」的本地日历日）：管理员=含今天在内共 7 个日历日；普通用户=仅今天
-const DAY_MS = 24*3600*1000;
+// 订单可见范围（按「下单时间」的本地日历日）：所有角色一致，仅显示当天
 function dayStart(ts){ const d = new Date(ts); d.setHours(0,0,0,0); return d.getTime(); }
 function orderVisible(o){
-  const from = dayStart(Date.now()) - (isAdmin() ? 6*DAY_MS : 0);
-  return (Number(o.at) || 0) >= from;
+  return (Number(o.at) || 0) >= dayStart(Date.now());
 }
 
 // 渲染已提交订单
 function renderHistory(){
-  // 时间可见范围仅作用于「已完成」历史（普通用户=当天；管理员=含今天共 7 个日历日）；
+  // 时间可见范围仅作用于「已完成」历史（所有角色一致=当天）；
   // 「待处理/电话」是实时工作队列，未完成的单一律全部显示，避免隔天未处理的单被藏掉。
   const vis = o => orderVisible(o);
-  // 「已完成」= 活跃里已完成的 + 归档的历史单（按 uid 去重，避免同一单重复出现）
-  const done = [], doneSeen = new Set();
-  for(const o of orders) if(o.done && vis(o)){ const u=orderUid(o); if(!doneSeen.has(u)){ doneSeen.add(u); done.push(o); } }
-  for(const o of ordersHist) if(vis(o)){ const u=orderUid(o); if(!doneSeen.has(u)){ doneSeen.add(u); done.push(o); } }
+  // 「已完成」= 当天已完成的订单
+  const done = orders.filter(o=>o.done && vis(o));
   const pend = orders.filter(o=>!o.done);
   // 4 位号的电话单单独显示在「电话」标签，点卡片上的「移到待处理」才进入待制作队列
   const phone = pend.filter(o=>isTelNo(o.no) && !o.toOpen);
@@ -2618,7 +2633,6 @@ $('#htabs').addEventListener('click', e=>{
   if(!b) return;
   historyTab = b.dataset.tab;
   renderHistory();
-  if(historyTab==='done') loadHist();   // 「已完成」：按需拉取归档的历史订单
 });
 
 // ---------- 待处理订单详情：点整张卡片打开，逐条点菜品画线（= 已给客人） ----------
@@ -2690,6 +2704,57 @@ $('#omList').addEventListener('click', e=>{
   renderOrderModal(o);
   refreshCard(omUid);                   // 只重画这一张卡（划线同步），避免整表重排
 });
+
+// ===== 今日出售统计 =====
+// 统计「当天已完成订单」里各菜品累计出售的份数，按「菜名 + 简介」聚合（同名同简介算一行）。
+// 排序：先按分类（顺序与点单页一致），同分类内份数从多到少。
+// 只统计当天：口径与「已完成」历史一致（orderVisible 按本地日历日）。
+function todaySold(){
+  const catIdx = new Map();
+  allCats().forEach((c,i)=> catIdx.set(c, i));
+  const rank = c => catIdx.has(c) ? catIdx.get(c) : (catIdx.size + 100);   // 未知分类排最后
+  const map = new Map();
+  orders.filter(o=>o.done && orderVisible(o)).forEach(o=>{
+    (o.items||[]).forEach(i=>{
+      const v = lineView(i);
+      if(!v.name) return;
+      const dish = dishOfLine(i);
+      const cat = (i && i.cat) || (dish && dish.cat) || '其他';
+      const key = v.name + '\u0000' + v.desc;
+      const cur = map.get(key) || { name:v.name, desc:v.desc, cat:cat, q:0 };
+      cur.q += (Number(i.q)||1);
+      map.set(key, cur);
+    });
+  });
+  return [...map.values()].sort((a,b)=> (rank(a.cat)-rank(b.cat)) || (b.q-a.q) || a.name.localeCompare(b.name));
+}
+function renderSoldModal(){
+  const list = todaySold();
+  const total = list.reduce((s,x)=>s+x.q, 0);
+  $('#soldTitle').textContent = tr('soldTitle');
+  $('#soldSub').textContent = list.length ? tr('soldSub', total, list.length) : tr('soldEmpty');
+  let html = '', curCat = null;
+  list.forEach(x=>{
+    if(x.cat !== curCat){
+      curCat = x.cat;
+      html += `<div class="sold-cat">${curCat==='全部'?tr('catAll'):curCat}</div>`;
+    }
+    html += `<div class="om-line sold">
+      <span class="om-info">${x.name}${x.desc?` <span class="sold-desc">${x.desc}</span>`:''}</span>
+      <span class="om-price">${x.q} ${tr('soldUnit')}</span>
+    </div>`;
+  });
+  $('#soldList').innerHTML = html;
+}
+function openSoldModal(){ renderSoldModal(); $('#soldModal').classList.add('show'); }
+function closeSoldModal(){ $('#soldModal').classList.remove('show'); }
+// 云端订单有变化时，若统计弹窗正开着就一起刷新
+function refreshSoldModal(){
+  if($('#soldModal').classList.contains('show')) renderSoldModal();
+}
+$('#soldBtn').addEventListener('click', openSoldModal);
+$('#soldClose').addEventListener('click', closeSoldModal);
+$('#soldModal').addEventListener('click', e=>{ if(e.target.id==='soldModal') closeSoldModal(); });
 
 // 订单卡片按钮：标记付款 / 已完成（退回待处理）/ 修改
 $('#history').addEventListener('click', e=>{
@@ -2767,7 +2832,6 @@ function editOrder(uid){
   if(orderNote) localStorage.setItem(NOTE_KEY, orderNote); else localStorage.removeItem(NOTE_KEY);
   save(); renderMenu(); renderOrder();
   switchView('order');
-  showToast('✏️', tr('tLoaded'), tr('tLoadDetail', o.no));
 }
 
 // 取消修改：丢弃载入的内容，原订单保持不变
@@ -2781,8 +2845,8 @@ $('#editCancel').addEventListener('click', ()=>{
 
 // 清空：清空当前标签页的订单
 $('#clearHistory').addEventListener('click', ()=>{
-  if(!orders.length && !ordersHist.length) return;
-  // 「已完成」清空已完成（含归档的历史单）；「电话」只清还没移到待处理的电话单；「待处理」清其余未完成单（含已移到待处理的电话单）
+  if(!orders.length) return;
+  // 「已完成」清空已完成；「电话」只清还没移到待处理的电话单；「待处理」清其余未完成单（含已移到待处理的电话单）
   const keep = o => {
     if(historyTab==='done') return !o.done;
     if(o.done) return true;
@@ -2791,9 +2855,8 @@ $('#clearHistory').addEventListener('click', ()=>{
   };
   const removed = orders.filter(o=>!keep(o));
   orders = orders.filter(keep);
-  const clearAllHist = historyTab==='done' && ordersHist.length > 0;
-  if(historyTab==='done') ordersHist = [];            // 已完成的归档一并清掉
-  saveOrders(removed, clearAllHist); renderHistory();
+  // 清空「已完成」时，连带清空云端归档里的历史旧单
+  saveOrders(removed, historyTab==='done'); renderHistory();
 });
 
 // 提交：paid=true 表示「已付款下单」，下单时直接标记为已付款
@@ -2843,10 +2906,8 @@ function submitOrder(paid){
       if(paid) o.paid = true;                    // 点「已付款下单」时才改为已付款，普通保存不动付款状态
       delete o.doneAt; delete o.backAt;
     }
-    const no = wanted || editingOrderNo;
     editingOrderNo = null; editingOrderUid = null;
     saveOrders(); renderHistory();
-    showToast('✅', paid ? tr('tSavedPaid') : tr('tModifiedSaved'), tr('orderInfo', n, eu(t), no));
   } else {
     // 订单号码：手填就用填的（重复则拦截）；留空则自动编号。
     // 自动编号取「自动单」的最大号 +1，并跳过已被占用的号码（手填号、或其它设备用过的号），绝不撞号
@@ -2916,8 +2977,7 @@ function applyAuth(){
   // 清空「我的订单」所有用户都能用；删除已完成订单仅限管理员
   $('#clearHistory').style.display = isAdmin() ? '' : 'none';
   renderUsers();
-  renderHistory();               // 按当前角色重算可见范围（普通用户只看当天，管理员看 7 天）
-  if(isAdmin()) loadHist();      // 管理员看 7 天：自动加载云端归档的历史旧单
+  renderHistory();               // 按当前角色重算可见范围（仅显示当天的已完成订单）
 }
 
 // 登录 / 注册 表单切换
@@ -3153,37 +3213,23 @@ function applyRemote(s){
     snap.orders = JSON.stringify(orders); ordersCh = true;
     // 云端这版已对齐，作为增量上传的基准（含其它设备的单，下次只发改动过的）
     markOrdersSynced(s.orders);
-    if(historyTab==='done') loadHist();   // 「已完成」标签开着 → 归档也可能变了，顺带刷新
   }
   // 备料单「已完成」标记（beleg 页写入云端）：变了就重渲染订单卡片，把绿 ✔️ 显示出来
   if(s.prepDone && typeof s.prepDone === 'object' && !Array.isArray(s.prepDone) && JSON.stringify(s.prepDone)!==snap.prepDone){
     prepDone = s.prepDone; snap.prepDone = JSON.stringify(prepDone); prepCh = true;
   }
   if(menuCh || catsCh){ renderCats(); renderMenu(); renderAdmin(); }
-  if(ordersCh){ renderHistory(); renderOrder(); refreshOrderModal(); }
+  if(ordersCh){ renderHistory(); renderOrder(); refreshOrderModal(); refreshSoldModal(); }
   else if(prepCh){ renderHistory(); }
   if(usersCh && document.getElementById('view-users').classList.contains('active')) renderUsers();
 }
-// 拉取云端数据：cols 指定只取哪些集合（省命令/带宽）；hist=true 只取归档的历史订单
-async function cloudGet(cols, hist){
+// 拉取云端数据：cols 指定只取哪些集合（省命令/带宽）
+async function cloudGet(cols){
   const q = [];
   if(cols) q.push('cols=' + cols);
-  if(hist) q.push('hist=1');
   const r = await fetch(API_BASE + '/api/state' + (q.length ? '?' + q.join('&') : ''), { cache:'no-store' });
   if(!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
-}
-// 「已完成」标签按需拉取归档的历史订单（平时不随轮询传输，省带宽）。拉回来的单打上 __arch → 卡片只读。
-// 仅管理员需要（管理员看 7 天，含归档旧单；普通用户只看当天，归档旧单自动排除）。
-async function loadHist(){
-  if(!isAdmin() || histLoading) return;
-  histLoading = true;
-  try{
-    const j = await cloudGet(null, true);
-    ordersHist = Array.isArray(j.ordersHist) ? j.ordersHist.map(o=>{ o.__arch = true; return o; }) : [];
-    renderHistory();
-  }catch(e){ /* 离线时先只显示本机已知的已完成单 */ }
-  finally{ histLoading = false; }
 }
 // 首次连接：云端为空就把本机现有数据上传（迁移），否则拉取云端数据
 async function cloudInit(){
